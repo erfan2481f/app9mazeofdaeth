@@ -60,6 +60,7 @@ jobs:
               super.onCreate(b);
               WebView w = new WebView(this);
               w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);
               w.getSettings().setMediaPlaybackRequiresUserGesture(false);
               w.loadUrl("file:///android_asset/index.html");
               setContentView(w);
@@ -70,6 +71,19 @@ jobs:
             }
           }
           E
+      - name: Download PBR textures (ambientCG, CC0)
+        run: |
+          A=_app/app/src/main/assets
+          : > $A/tex.js
+          for p in wall:Bricks059 wall2:Rock030 wall3:Metal032 floor:PavingStones070 ceil:Concrete034; do
+            n=${p%:*}; id=${p#*:}
+            curl -fsSL -A maze-game -o t.zip "https://ambientcg.com/get?file=${id}_1K-JPG.zip" || { echo "::warning::$id"; continue; }
+            for m in Color NormalGL Roughness; do
+              if unzip -p t.zip "${id}_1K-JPG_$m.jpg" > t.jpg && [ -s t.jpg ]; then
+                echo "(self.TEX=self.TEX||{})['$n$m']='data:image/jpeg;base64,$(base64 -w0 t.jpg)';" >> $A/tex.js
+              fi
+            done
+          done
       - run: gradle -p _app assembleDebug --no-daemon
       - uses: actions/upload-artifact@v6
         with:
