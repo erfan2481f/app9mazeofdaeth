@@ -1,51 +1,53 @@
-name: Build APK
+name: Build signed APK
 on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v5
-        with:
-          gradle-version: '8.9'
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.13'}
       - name: Prepare project
         run: |
-          for z in *.zip; do if [ -f "$z" ]; then unzip -oq "$z"; fi; done
-          if grep -qs 'const MAP=' index.html; then SRC=index.html
-          else SRC=$(grep -rl --include='*.html' 'const MAP=' . | head -n1); fi
-          if [ -z "$SRC" ]; then echo "::error::فایل index.html بازی در ریپازیتوری نیست"; exit 1; fi
-          A=_app/app/src/main/assets
-          J=_app/app/src/main/java/ir/helper/maze
-          mkdir -p $A $J
-          cp "$SRC" $A/index.html
-          curl -fL -o $A/three.min.js https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js
+          if [ -f update.zip ]; then unzip -oq update.zip; fi
+          test -f index.html || { echo "::error::index.html نیست"; exit 1; }
+          A=_app/app/src/main/assets; J=_app/app/src/main/java/ir/helper/maze
+          mkdir -p $A $J _app/signing
+          cp index.html $A/
+          if [ -f signing/release.p12 ]; then cp signing/* _app/signing/; else
+            echo mazepass123 > _app/signing/pass.txt
+            keytool -genkeypair -keystore _app/signing/release.p12 -storetype PKCS12 -alias release -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Maze -storepass mazepass123 -keypass mazepass123
+          fi
           cat > _app/settings.gradle <<'E'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
           include ':app'
           E
-          echo "plugins { id 'com.android.application' version '8.5.2' apply false }" > _app/build.gradle
+          echo 'plugins { id "com.android.application" version "8.11.1" apply false }' > _app/build.gradle
+          echo 'android.useAndroidX=true' > _app/gradle.properties
           cat > _app/app/build.gradle <<'E'
-          plugins { id 'com.android.application' }
+          plugins { id "com.android.application" }
+          def pw = rootProject.file("signing/pass.txt").text.trim()
           android {
-              namespace 'ir.helper.maze'
-              compileSdk 34
+              namespace "ir.helper.maze"
+              compileSdk 36
               defaultConfig {
-                  applicationId 'ir.helper.maze'
-                  minSdk 24
-                  targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  applicationId "ir.helper.maze"
+                  minSdk 26
+                  targetSdk 36
+                  versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1") as Integer)
+                  versionName "2.0"
               }
+              signingConfigs { release { storeFile rootProject.file("signing/release.p12"); storeType "pkcs12"; storePassword pw; keyAlias "release"; keyPassword pw } }
+              buildTypes { release { signingConfig signingConfigs.release } }
           }
+          dependencies { implementation "androidx.webkit:webkit:1.12.1" }
           E
           cat > _app/app/src/main/AndroidManifest.xml <<'E'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-          <application android:label="Maze of Death" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+          <application android:label="Maze of Death" android:largeHeap="true" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
           <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden">
           <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
           </activity></application></manifest>
@@ -54,16 +56,23 @@ jobs:
           package ir.helper.maze;
           import android.app.Activity;
           import android.os.Bundle;
-          import android.webkit.WebView;
+          import android.webkit.*;
+          import androidx.webkit.WebViewAssetLoader;
           public class MainActivity extends Activity {
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
+              getWindow().addFlags(128);
               WebView w = new WebView(this);
-              w.getSettings().setJavaScriptEnabled(true);
-              w.getSettings().setDomStorageEnabled(true);
-              w.getSettings().setMediaPlaybackRequiresUserGesture(false);
-              w.loadUrl("file:///android_asset/index.html");
               setContentView(w);
+              WebSettings s = w.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              final WebViewAssetLoader l = new WebViewAssetLoader.Builder().addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+              w.setWebViewClient(new WebViewClient() {
+                @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest q) { return l.shouldInterceptRequest(q.getUrl()); }
+              });
+              w.loadUrl("https://appassets.androidplatform.net/assets/index.html");
             }
             @Override public void onWindowFocusChanged(boolean f) {
               super.onWindowFocusChanged(f);
@@ -71,21 +80,34 @@ jobs:
             }
           }
           E
-      - name: Download PBR textures (ambientCG, CC0)
+      - name: Download 3D engine, human models, textures
         run: |
-          A=_app/app/src/main/assets
+          set -e
+          A=_app/app/src/main/assets; mkdir -p $A/lib/three/jsm $A/env $A/tex
+          npm pack three@0.160.0 && tar xzf three-0.160.0.tgz
+          cp -r package/build $A/lib/three/; J=package/examples/jsm
+          cp -r $J/loaders $J/utils $J/libs $J/postprocessing $J/shaders $A/lib/three/jsm/
+          curl -fsSL https://github.com/ch-bas/rocketbox-threejs/releases/download/v0.1.0/rocketbox-threejs-high.zip -o r.zip
+          unzip -j -o r.zip '*Male_Adult_01.high.glb' '*Female_Adult_01.high.glb' '*LICENSE*' -d $A/lib
+          P=https://dl.polyhaven.org/file/ph-assets
+          curl -fsSL $P/HDRIs/hdr/1k/satara_night_1k.hdr -o $A/env/night.hdr || echo "::warning::hdr"
+          for n in asphalt_02 metal_plate aerial_grass_rock wood_floor_deck; do
+            for m in diff nor_gl rough; do
+              curl -fsSL $P/Textures/jpg/1k/$n/${n}_${m}_1k.jpg -o $A/tex/${n}_${m}.jpg || echo "::warning::$n $m"
+            done
+          done
           : > $A/tex.js
-          for p in wall:Bricks059 wall2:Rock030 wall3:Metal032 floor:PavingStones070 ceil:Concrete034; do
+          for p in wall:Bricks059 wall2:Rock030 wall3:Metal032 ceil:Concrete034; do
             n=${p%:*}; id=${p#*:}
-            curl -fsSL -A maze-game -o t.zip "https://ambientcg.com/get?file=${id}_1K-JPG.zip" || { echo "::warning::$id"; continue; }
+            curl -fsSL -A maze-game -o t.zip "https://ambientcg.com/get?file=${id}_1K-JPG.zip" || continue
             for m in Color NormalGL Roughness; do
               if unzip -p t.zip "${id}_1K-JPG_$m.jpg" > t.jpg && [ -s t.jpg ]; then
                 echo "(self.TEX=self.TEX||{})['$n$m']='data:image/jpeg;base64,$(base64 -w0 t.jpg)';" >> $A/tex.js
               fi
             done
           done
-      - run: gradle -p _app assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v6
+      - run: gradle -p _app assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
         with:
-          name: maze-apk
-          path: _app/app/build/outputs/apk/debug/app-debug.apk
+          name: maze-signed-apk
+          path: _app/app/build/outputs/apk/release/app-release.apk
