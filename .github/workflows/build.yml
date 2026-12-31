@@ -80,22 +80,13 @@ jobs:
             }
           }
           E
-      - name: Download 3D engine, human models, textures
+      - name: Download 3D engine and textures
         run: |
           set -e
-          A=_app/app/src/main/assets; mkdir -p $A/lib/three/jsm $A/env $A/tex
+          A=_app/app/src/main/assets; mkdir -p $A/lib/three/jsm
           npm pack three@0.160.0 && tar xzf three-0.160.0.tgz
           cp -r package/build $A/lib/three/; J=package/examples/jsm
-          cp -r $J/loaders $J/utils $J/libs $J/postprocessing $J/shaders $A/lib/three/jsm/
-          curl -fsSL https://github.com/ch-bas/rocketbox-threejs/releases/download/v0.1.0/rocketbox-threejs-high.zip -o r.zip
-          unzip -j -o r.zip '*Male_Adult_01.high.glb' '*Female_Adult_01.high.glb' '*LICENSE*' -d $A/lib
-          P=https://dl.polyhaven.org/file/ph-assets
-          curl -fsSL $P/HDRIs/hdr/1k/satara_night_1k.hdr -o $A/env/night.hdr || echo "::warning::hdr"
-          for n in asphalt_02 metal_plate aerial_grass_rock wood_floor_deck; do
-            for m in diff nor_gl rough; do
-              curl -fsSL $P/Textures/jpg/1k/$n/${n}_${m}_1k.jpg -o $A/tex/${n}_${m}.jpg || echo "::warning::$n $m"
-            done
-          done
+          cp -r $J/utils $A/lib/three/jsm/
           : > $A/tex.js
           for p in wall:Bricks059 wall2:Rock030 wall3:Metal032 ceil:Concrete034; do
             n=${p%:*}; id=${p#*:}
